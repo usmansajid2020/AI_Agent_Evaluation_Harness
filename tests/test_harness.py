@@ -1,0 +1,236 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree
+
+from agent_eval.dataset import DatasetError, load_dataset
+from agent_eval.cli import _parse_agent_command
+from agent_eval.models import Criterion, Task
+from agent_eval.recommendations import build_recommendations
+from agent_eval.reporting import render_html, summarize, write_junit_xml
+from agent_eval.runner import run_attempt
+from agent_eval.scoring import score_task
+from agent_eval.models import AttemptResult, EvaluationResult
+
+
+class DatasetTests(unittest.TestCase):
+    def test_loads_tasks_and_validates_duplicate_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tasks.jsonl"
+            path.write_text(
+                '{"id":"one","category":"qa","input":"x",'
+                '"criteria":[{"name":"answer","type":"exact","expected":"x"}]}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(len(load_dataset(path)), 1)
+            path.write_text(
+                '{"id":"one","category":"qa","input":"x","criteria":[{"name":"c","type":"exact","expected":"x"}]}\n'
+                '{"id":"one","category":"qa","input":"x","criteria":[{"name":"c","type":"exact","expected":"x"}]}\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(DatasetError, "duplicate task id"):
+                load_dataset(path)
+
+    def test_rejects_nonstandard_json_numbers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tasks.jsonl"
+            path.write_text(
+                '{"id":"one","category":"qa","input":NaN,'
+                '"criteria":[{"name":"answer","type":"exact","expected":"x"}]}\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(DatasetError, "non-standard JSON number"):
+                load_dataset(path)
+            path.write_text(
+                '{"id":"one","category":"qa","input":1e999,'
+                '"criteria":[{"name":"answer","type":"exact","expected":"x"}]}\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(DatasetError, "outside the finite range"):
+                load_dataset(path)
+
+
+class CliTests(unittest.TestCase):
+    def test_json_command_preserves_flags_and_quoted_executable_paths(self):
+        from argparse import Namespace
+
+        args = Namespace(
+            agent_command=None,
+            agent_command_json='["C:\\\\Program Files\\\\Python\\\\python.exe", "-u", "agent.py"]',
+        )
+        self.assertEqual(
+            _parse_agent_command(args),
+            ["C:\\Program Files\\Python\\python.exe", "-u", "agent.py"],
+        )
+
+    def test_json_command_requires_non_empty_string_list(self):
+        from argparse import Namespace
+
+        args = Namespace(agent_command=None, agent_command_json='["python", 42]')
+        with self.assertRaisesRegex(ValueError, "array of strings"):
+            _parse_agent_command(args)
+
+
+class ScoringTests(unittest.TestCase):
+    def test_scores_weighted_criteria_and_json_path(self):
+        task = Task(
+            id="weighted",
+            category="formatting",
+            input={},
+            criteria=(
+                Criterion("valid", "json_path", True, weight=3.0, path="valid"),
+                Criterion("text", "contains", "expected", weight=1.0),
+            ),
+        )
+        score, passed, results = score_task({"valid": True, "text": "wrong"}, task)
+        self.assertEqual(score, 75.0)
+        self.assertFalse(passed)
+        self.assertTrue(results[0].passed)
+
+    def test_numeric_tolerance_is_applied(self):
+        task = Task(
+            id="tolerance",
+            category="math",
+            input={},
+            criteria=(Criterion("close", "numeric", 10.0, tolerance=0.2),),
+        )
+        self.assertTrue(score_task(10.1, task)[1])
+        self.assertFalse(score_task(10.3, task)[1])
+
+    def test_exact_comparison_does_not_conflate_boolean_and_number(self):
+        task = Task(
+            id="typed",
+            category="formatting",
+            input={},
+            criteria=(Criterion("boolean", "exact", True),),
+        )
+        self.assertFalse(score_task(1, task)[1])
+
+
+class RunnerTests(unittest.TestCase):
+    def test_runs_agent_using_json_protocol(self):
+        task = Task(
+            id="echo",
+            category="qa",
+            input="hello",
+            criteria=(Criterion("exact", "exact", "hello"),),
+        )
+        code = (
+            "import json,sys; request=json.load(sys.stdin); "
+            "json.dump({'output':request['task']['input']},sys.stdout)"
+        )
+        result = run_attempt(task, [sys.executable, "-c", code], 1, 5)
+        self.assertTrue(result.passed)
+        self.assertEqual(result.output, "hello")
+        self.assertEqual(result.error_type, None)
+
+    def test_reports_invalid_agent_protocol(self):
+        task = Task(
+            id="bad",
+            category="qa",
+            input="x",
+            criteria=(Criterion("exact", "exact", "x"),),
+        )
+        result = run_attempt(task, [sys.executable, "-c", "print('not json')"], 1, 5)
+        self.assertEqual(result.error_type, "invalid_json")
+        self.assertFalse(result.passed)
+
+    def test_rejects_nonstandard_numbers_in_agent_response(self):
+        task = Task(
+            id="non-standard",
+            category="qa",
+            input="x",
+            criteria=(Criterion("exact", "exact", "x"),),
+        )
+        result = run_attempt(task, [sys.executable, "-c", "print('{\"output\": NaN}')"], 1, 5)
+        self.assertEqual(result.error_type, "invalid_json")
+        result = run_attempt(task, [sys.executable, "-c", "print('{\"output\": 1e999}')"], 1, 5)
+        self.assertEqual(result.error_type, "invalid_json")
+
+
+class RecommendationTests(unittest.TestCase):
+    def test_recommendations_point_to_failed_criterion(self):
+        task = Task(
+            id="bad-answer",
+            category="math",
+            input={},
+            criteria=(Criterion("correct_sum", "numeric", 42),),
+        )
+        result = run_attempt(
+            task,
+            [sys.executable, "-c", "import json; print(json.dumps({'output': 0}))"],
+            1,
+            5,
+        )
+        recommendations = build_recommendations([result])
+        self.assertTrue(any(item["area"] == "correct_sum" for item in recommendations))
+
+
+class ReportingTests(unittest.TestCase):
+    def _result(self):
+        task = Task(
+            id="<script>task</script>",
+            category="qa",
+            input="",
+            criteria=(Criterion("safe", "exact", "ok"),),
+        )
+        attempts = [
+            AttemptResult(
+                task_id=task.id,
+                category=task.category,
+                attempt=1,
+                score=100,
+                passed=True,
+                latency_ms=10,
+                output="ok",
+                criteria=[],
+            ),
+            AttemptResult(
+                task_id=task.id,
+                category=task.category,
+                attempt=2,
+                score=0,
+                passed=False,
+                latency_ms=50,
+                output="<script>alert(1)</script>",
+                criteria=[],
+            ),
+        ]
+        return EvaluationResult(
+            agent_command=["test-agent"],
+            dataset="tasks.jsonl",
+            started_at="2026-01-01T00:00:00+00:00",
+            duration_seconds=1,
+            attempts_per_task=2,
+            attempts=attempts,
+            recommendations=[],
+        )
+
+    def test_summary_includes_latency_percentiles_and_variability(self):
+        summary = summarize(self._result())
+        self.assertEqual(summary["median_latency_ms"], 30)
+        self.assertEqual(summary["p95_latency_ms"], 50)
+        self.assertEqual(summary["score_stddev"], 0)
+        self.assertEqual(summary["attempt_score_stddev"], 50)
+        self.assertEqual(summary["task_metrics"]["<script>task</script>"]["score_stddev"], 50)
+
+    def test_html_escapes_task_and_agent_output(self):
+        html = render_html(self._result())
+        self.assertIn("&lt;script&gt;task&lt;/script&gt;", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>alert(1)</script>", html)
+
+    def test_junit_contains_one_case_per_attempt(self):
+        result = self._result()
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_junit_xml(result, Path(directory) / "junit.xml")
+            suite = ElementTree.parse(path).getroot()
+        self.assertEqual(suite.attrib["tests"], "2")
+        self.assertEqual(suite.attrib["failures"], "1")
+        self.assertEqual(len(suite.findall("testcase")), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

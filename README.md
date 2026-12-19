@@ -1,2 +1,126 @@
-# AI_Agent_Evaluation_Harness
+# Agent Evaluation Harness
 
+A dependency-free Python harness for measuring command-line agent quality and
+turning benchmark results into evidence-based improvement recommendations.
+It evaluates task correctness, weighted criteria, repeatability, execution
+reliability, and latency. It supports concurrent benchmark execution,
+run-to-run regression detection, and generates a standalone interactive HTML
+dashboard alongside machine-readable JSON and Markdown reports.
+
+## Requirements
+
+- Python 3.10 or newer
+- No third-party runtime dependencies
+
+## Quick start
+
+From the repository root, evaluate the included example agent:
+
+```powershell
+python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py
+```
+
+Open `evaluation-results/evaluation.html` for a filterable task dashboard with
+attempt details, category and criterion breakdowns, recommendations, and
+latency/score statistics. JSON and Markdown reports are written next to it.
+Use `--repeat 3` to measure consistency, `--workers 4` to run multiple agent
+processes at once, and `--timeout 10` to set the per-task process timeout.
+Supply `--junit-xml evaluation-results/junit.xml` for CI test reporting.
+`--output-dir` and `--name` control report locations. The process exits with
+status `0` only when every attempt passes; invalid configuration or datasets
+use status `2`.
+
+For executables or arguments containing spaces/leading dashes, pass the full
+argv as JSON so it is preserved exactly:
+
+```powershell
+python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command-json '[\\\"C:\\\\Program Files\\\\Python\\\\python.exe\\\",\\\"-u\\\",\\\"examples/echo_agent.py\\\"]'
+```
+
+Compare against a prior JSON report to flag task-level regressions:
+
+```powershell
+python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py --baseline evaluation-results/evaluation.json --regression-threshold 5
+```
+
+The comparison reports score deltas for shared task IDs and computes its
+aggregate delta only over those matched tasks. It recommends investigating any
+task that dropped by at least the configured threshold; comparisons with no
+overlapping task IDs are rejected. Keep benchmark criteria stable between runs.
+
+The project can also be installed in editable mode, which exposes the
+`agent-eval` command:
+
+```powershell
+python -m pip install -e .
+agent-eval run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py
+```
+
+## Agent protocol
+
+The harness starts a fresh process for every task and sends one JSON object on
+stdin:
+
+```json
+{
+  "task": {
+    "id": "math-01",
+    "category": "math",
+    "input": {"left": 19, "right": 23},
+    "context": null
+  }
+}
+```
+
+The agent must write one JSON object to stdout with an `output` field. An
+optional `metrics` object can expose agent-specific data for later analysis.
+Keep diagnostic logs on stderr so stdout remains valid JSON. Commands are
+started without a shell.
+
+## Dataset format
+
+Each non-empty line in the UTF-8 JSONL dataset is one task:
+
+```json
+{
+  "id": "math-01",
+  "category": "math",
+  "input": {"left": 19, "right": 23},
+  "context": null,
+  "criteria": [
+    {"name": "correct_sum", "type": "numeric", "expected": 42, "tolerance": 0}
+  ]
+}
+```
+
+Required fields: unique non-empty `id`, non-empty `category`, `input`, and at
+least one criterion. `context` is optional. Criterion `name`, `type`, and
+`expected` are required; `weight` defaults to `1.0` and must be positive.
+
+Supported criteria:
+
+- `exact`: output equals `expected`.
+- `contains`: `expected` is contained in the output.
+- `regex`: `expected` is a regular expression matched against the output.
+- `numeric`: numeric output is within optional `tolerance` of `expected`.
+- `json_path`: output value at `path` equals `expected`. Paths use dot
+  notation and numeric indexes, such as `result.items.0.name`.
+
+Each task score is the weighted percentage of passing criteria. A task passes
+only when every criterion passes. Reports include overall, per-category,
+per-criterion, and per-task score/pass metrics; mean, median, and p95 latency;
+score variability; and baseline deltas when enabled. Recommendations call out
+failure patterns and back each suggested improvement with measured evidence.
+
+Runs can execute concurrently using separate processes per attempt. Keep
+`--workers 1` for agents that must not receive simultaneous tasks or share
+mutable state. Each attempt receives a fresh process and independent JSON
+request.
+
+## Tests
+
+Run the standard-library test suite:
+
+```powershell
+python -m unittest discover -s tests -v
+```
