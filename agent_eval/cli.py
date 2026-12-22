@@ -56,6 +56,15 @@ def _parser() -> argparse.ArgumentParser:
         help="minimum per-task score drop (points) flagged as a regression",
     )
     run_parser.add_argument("--junit-xml", help="optional path for a JUnit XML report")
+    run_parser.add_argument(
+        "--min-score",
+        type=float,
+        default=None,
+        help=(
+            "minimum average score (0-100) required for exit status 0; "
+            "without it, every attempt must pass"
+        ),
+    )
     run_parser.add_argument("--quiet", action="store_true", help="suppress progress output")
     return parser
 
@@ -72,6 +81,11 @@ def _run(args: argparse.Namespace) -> int:
         return 2
     if not math.isfinite(args.regression_threshold) or args.regression_threshold < 0:
         print("error: --regression-threshold must be finite and non-negative", file=sys.stderr)
+        return 2
+    if args.min_score is not None and (
+        not math.isfinite(args.min_score) or not 0 <= args.min_score <= 100
+    ):
+        print("error: --min-score must be between 0 and 100", file=sys.stderr)
         return 2
     try:
         command = _parse_agent_command(args)
@@ -225,6 +239,13 @@ def _run(args: argparse.Namespace) -> int:
     print(f"Reports: {json_path}, {markdown_path}, and {html_path}")
     if junit_path:
         print(f"JUnit: {junit_path}")
+    if args.min_score is not None:
+        met = summary["average_score"] >= args.min_score
+        print(
+            f"Minimum score: {args.min_score:.1f} "
+            f"({'met' if met else 'not met'} at {summary['average_score']:.1f})"
+        )
+        return 0 if met else 1
     return 0 if summary["pass_rate"] == 100 else 1
 
 

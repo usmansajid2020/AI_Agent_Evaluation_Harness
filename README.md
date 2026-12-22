@@ -16,7 +16,7 @@ dashboard alongside machine-readable JSON and Markdown reports.
 
 From the repository root, evaluate the included example agent:
 
-```powershell
+```bash
 python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py
 ```
 
@@ -30,16 +30,26 @@ Supply `--junit-xml evaluation-results/junit.xml` for CI test reporting.
 status `0` only when every attempt passes; invalid configuration or datasets
 use status `2`.
 
+For CI, `--min-score` replaces the all-or-nothing gate with an average-score
+threshold, which suits benchmarks where a few tasks are expected to fail:
+
+```bash
+python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py --min-score 80
+```
+
+The run exits `0` when the average score is at least 80 and `1` below it,
+printing whether the gate was met. Reports are written either way.
+
 For executables or arguments containing spaces/leading dashes, pass the full
 argv as JSON so it is preserved exactly:
 
-```powershell
+```bash
 python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command-json '[\\\"C:\\\\Program Files\\\\Python\\\\python.exe\\\",\\\"-u\\\",\\\"examples/echo_agent.py\\\"]'
 ```
 
 Compare against a prior JSON report to flag task-level regressions:
 
-```powershell
+```bash
 python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py --baseline evaluation-results/evaluation.json --regression-threshold 5
 ```
 
@@ -51,7 +61,7 @@ overlapping task IDs are rejected. Keep benchmark criteria stable between runs.
 The project can also be installed in editable mode, which exposes the
 `agent-eval` command:
 
-```powershell
+```bash
 python -m pip install -e .
 agent-eval run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py
 ```
@@ -121,6 +131,6 @@ request.
 
 Run the standard-library test suite:
 
-```powershell
+```bash
 python -m unittest discover -s tests -v
 ```
