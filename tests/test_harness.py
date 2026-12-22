@@ -72,6 +72,59 @@ class CliTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "array of strings"):
             _parse_agent_command(args)
 
+    def test_min_score_gate_controls_exit_status(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset = root / "tasks.jsonl"
+            dataset.write_text(
+                '{"id":"pass","category":"qa","input":"x",'
+                '"criteria":[{"name":"answer","type":"exact","expected":"x"}]}\n'
+                '{"id":"fail","category":"qa","input":"x",'
+                '"criteria":[{"name":"answer","type":"exact","expected":"y"}]}\n',
+                encoding="utf-8",
+            )
+            agent = root / "agent.py"
+            agent.write_text(
+                "import json, sys\n"
+                "request = json.load(sys.stdin)\n"
+                "json.dump({'output': request['task']['input']}, sys.stdout)\n",
+                encoding="utf-8",
+            )
+
+            def run_cli(*extra):
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "agent_eval.cli",
+                        "run",
+                        "--dataset",
+                        str(dataset),
+                        "--agent-command",
+                        sys.executable,
+                        str(agent),
+                        "--output-dir",
+                        str(root / "out"),
+                        "--quiet",
+                        *extra,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+
+            # Average score is 50: gate at 50 passes, gate at 80 fails,
+            # and without a gate the failing attempt fails the run.
+            self.assertEqual(run_cli("--min-score", "50").returncode, 0)
+            gated = run_cli("--min-score", "80")
+            self.assertEqual(gated.returncode, 1)
+            self.assertIn("not met", gated.stdout)
+            self.assertEqual(run_cli().returncode, 1)
+            invalid = run_cli("--min-score", "101")
+            self.assertEqual(invalid.returncode, 2)
+            self.assertIn("--min-score must be between 0 and 100", invalid.stderr)
+
 
 class ScoringTests(unittest.TestCase):
     def test_scores_weighted_criteria_and_json_path(self):
