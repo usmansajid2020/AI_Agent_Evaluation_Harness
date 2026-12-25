@@ -65,6 +65,14 @@ def _parser() -> argparse.ArgumentParser:
             "without it, every attempt must pass"
         ),
     )
+    run_parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help=(
+            "exit 1 when any shared task drops by at least "
+            "--regression-threshold points versus --baseline (requires --baseline)"
+        ),
+    )
     run_parser.add_argument("--quiet", action="store_true", help="suppress progress output")
     return parser
 
@@ -86,6 +94,9 @@ def _run(args: argparse.Namespace) -> int:
         not math.isfinite(args.min_score) or not 0 <= args.min_score <= 100
     ):
         print("error: --min-score must be between 0 and 100", file=sys.stderr)
+        return 2
+    if args.fail_on_regression and not args.baseline:
+        print("error: --fail-on-regression requires --baseline", file=sys.stderr)
         return 2
     try:
         command = _parse_agent_command(args)
@@ -239,14 +250,32 @@ def _run(args: argparse.Namespace) -> int:
     print(f"Reports: {json_path}, {markdown_path}, and {html_path}")
     if junit_path:
         print(f"JUnit: {junit_path}")
+    passed = summary["pass_rate"] == 100
     if args.min_score is not None:
         met = summary["average_score"] >= args.min_score
         print(
             f"Minimum score: {args.min_score:.1f} "
             f"({'met' if met else 'not met'} at {summary['average_score']:.1f})"
         )
-        return 0 if met else 1
-    return 0 if summary["pass_rate"] == 100 else 1
+        passed = met
+    if args.fail_on_regression:
+        regressions = (result.baseline_comparison or {}).get("regressions", {})
+        if regressions:
+            print(
+                "Regression gate: failed ("
+                + "; ".join(
+                    f"{task_id} {delta:+.1f}"
+                    for task_id, delta in sorted(regressions.items())
+                )
+                + f"; threshold {args.regression_threshold:.1f} points)"
+            )
+            passed = False
+        else:
+            print(
+                "Regression gate: passed "
+                f"(no shared task dropped by {args.regression_threshold:.1f} points or more)"
+            )
+    return 0 if passed else 1
 
 
 def main() -> int:

@@ -125,6 +125,93 @@ class CliTests(unittest.TestCase):
             self.assertEqual(invalid.returncode, 2)
             self.assertIn("--min-score must be between 0 and 100", invalid.stderr)
 
+    def test_fail_on_regression_gate_controls_exit_status(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset = root / "tasks.jsonl"
+            dataset.write_text(
+                '{"id":"pass","category":"qa","input":"x",'
+                '"criteria":[{"name":"answer","type":"exact","expected":"x"}]}\n'
+                '{"id":"fail","category":"qa","input":"x",'
+                '"criteria":[{"name":"answer","type":"exact","expected":"y"}]}\n',
+                encoding="utf-8",
+            )
+            agent = root / "agent.py"
+            agent.write_text(
+                "import json, sys\n"
+                "request = json.load(sys.stdin)\n"
+                "json.dump({'output': request['task']['input']}, sys.stdout)\n",
+                encoding="utf-8",
+            )
+
+            def write_baseline(name, pass_score, fail_score):
+                path = root / name
+                path.write_text(
+                    json.dumps(
+                        {
+                            "summary": {
+                                "average_score": (pass_score + fail_score) / 2,
+                                "task_metrics": {
+                                    "pass": {"average_score": pass_score},
+                                    "fail": {"average_score": fail_score},
+                                },
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                return path
+
+            def run_cli(*extra):
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "agent_eval.cli",
+                        "run",
+                        "--dataset",
+                        str(dataset),
+                        "--agent-command",
+                        sys.executable,
+                        str(agent),
+                        "--output-dir",
+                        str(root / "out"),
+                        "--quiet",
+                        *extra,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+
+            # Current scores are pass=100, fail=0 (average 50). Against a
+            # baseline where both scored 100, "fail" regressed by 100 points:
+            # the min-score gate alone passes, the regression gate fails it.
+            regressed = write_baseline("regressed.json", 100, 100)
+            gated = run_cli(
+                "--baseline", str(regressed),
+                "--fail-on-regression", "--min-score", "50",
+            )
+            self.assertEqual(gated.returncode, 1)
+            self.assertIn("Regression gate: failed (fail -100.0", gated.stdout)
+            self.assertEqual(
+                run_cli("--baseline", str(regressed), "--min-score", "50").returncode,
+                0,
+            )
+            # Same scores as the baseline: no regression, both gates pass.
+            steady = write_baseline("steady.json", 100, 0)
+            ok = run_cli(
+                "--baseline", str(steady),
+                "--fail-on-regression", "--min-score", "50",
+            )
+            self.assertEqual(ok.returncode, 0)
+            self.assertIn("Regression gate: passed", ok.stdout)
+            # The flag is meaningless without a baseline to compare against.
+            invalid = run_cli("--fail-on-regression")
+            self.assertEqual(invalid.returncode, 2)
+            self.assertIn("--fail-on-regression requires --baseline", invalid.stderr)
+
 
 class ScoringTests(unittest.TestCase):
     def test_scores_weighted_criteria_and_json_path(self):
