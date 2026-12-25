@@ -58,6 +58,16 @@ aggregate delta only over those matched tasks. It recommends investigating any
 task that dropped by at least the configured threshold; comparisons with no
 overlapping task IDs are rejected. Keep benchmark criteria stable between runs.
 
+By default regressions are only reported. Add `--fail-on-regression` to make
+them fail the run (exit status `1`), which is useful in CI alongside
+`--min-score`: the average can stay above the gate while one task quietly
+gets much worse. Both gates must pass for exit status `0`, and the regressed
+tasks are named in the output. `--fail-on-regression` requires `--baseline`.
+
+```bash
+python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py --baseline evaluation-results/evaluation.json --regression-threshold 5 --fail-on-regression --min-score 80
+```
+
 The project can also be installed in editable mode, which exposes the
 `agent-eval` command:
 
