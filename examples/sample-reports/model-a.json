@@ -1,0 +1,75 @@
+{
+  "summary": {
+    "agent_command": [
+      "model-a"
+    ],
+    "attempts_per_task": 3,
+    "average_score": 66.67,
+    "criterion_metrics": {
+      "concise_summary": {
+        "pass_rate": 100.0,
+        "passed": 3,
+        "total": 3
+      },
+      "correct_label": {
+        "pass_rate": 100.0,
+        "passed": 3,
+        "total": 3
+      },
+      "correct_sum": {
+        "pass_rate": 100.0,
+        "passed": 3,
+        "total": 3
+      },
+      "preserves_verification": {
+        "pass_rate": 0.0,
+        "passed": 0,
+        "total": 3
+      }
+    },
+    "dataset": "datasets/starter.jsonl",
+    "mean_latency_ms": 820.0,
+    "median_latency_ms": 760.0,
+    "p95_latency_ms": 1400.0,
+    "pass_rate": 50.0,
+    "reliability_rate": 100.0,
+    "task_metrics": {
+      "classify-01": {
+        "attempts": 3,
+        "average_score": 100.0,
+        "category": "classification",
+        "pass_rate": 100.0
+      },
+      "format-01": {
+        "attempts": 3,
+        "average_score": 50.0,
+        "category": "formatting",
+        "pass_rate": 0.0
+      },
+      "instruction-01": {
+        "attempts": 3,
+        "average_score": 0.0,
+        "category": "instruction_following",
+        "pass_rate": 0.0
+      },
+      "math-01": {
+        "attempts": 3,
+        "average_score": 100.0,
+        "category": "math",
+        "pass_rate": 100.0
+      },
+      "robust-01": {
+        "attempts": 3,
+        "average_score": 100.0,
+        "category": "robustness",
+        "pass_rate": 100.0
+      },
+      "summary-01": {
+        "attempts": 3,
+        "average_score": 50.0,
+        "category": "summarization",
+        "pass_rate": 0.0
+      }
+    }
+  }
+}

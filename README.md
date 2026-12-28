@@ -4,7 +4,8 @@ A dependency-free Python harness for measuring command-line agent quality and
 turning benchmark results into evidence-based improvement recommendations.
 It evaluates task correctness, weighted criteria, repeatability, execution
 reliability, and latency. It supports concurrent benchmark execution,
-run-to-run regression detection, and generates a standalone interactive HTML
+run-to-run regression detection, side-by-side comparison of two or more
+reports, and generates a standalone interactive HTML
 dashboard alongside machine-readable JSON and Markdown reports.
 
 ## Requirements
@@ -67,6 +68,45 @@ tasks are named in the output. `--fail-on-regression` requires `--baseline`.
 ```bash
 python -m agent_eval.cli run --dataset datasets/starter.jsonl --agent-command python examples/echo_agent.py --baseline evaluation-results/evaluation.json --regression-threshold 5 --fail-on-regression --min-score 80
 ```
+
+## Comparing reports side by side
+
+Use `compare` to choose between models, agent versions, prompts or datasets.
+The first report is the baseline; add as many further reports as you like.
+Try it with the included sample reports:
+
+```bash
+python -m agent_eval.cli compare examples/sample-reports/model-a.json examples/sample-reports/model-b.json --label "Model A" --label "Model B"
+```
+
+```text
+Model B leads on the 6 shared task(s) at 83.3/100 (+16.7 vs baseline Model A).
+...
+- Model B: +16.7 comparable, 3 improved, 1 regressed, 2 unchanged
+    regressed: math-01 -100.0
+```
+
+Comparable scores, ranking and the verdict use only task IDs present in
+*every* report, so a run that covered extra tasks cannot win or lose on tasks
+the others never attempted; tasks that are not shared are listed separately,
+and differing datasets or attempts-per-task are called out. The comparison
+shows overall and comparable scores, pass/reliability rates, latency,
+sole-best task wins, per-category scores recomputed over the shared tasks,
+criterion pass rates, and a shared-task table ordered by biggest spread
+first (`--task-limit 0` lists them all). `--threshold` sets the per-task
+movement counted as improved/regressed (default 5 points).
+
+`--format markdown` produces a table for docs and pull requests,
+`--format json` a versioned (`schema_version: 1`) machine-readable
+comparison, and `--output FILE` writes either to a file. For CI,
+`--fail-on-regression` exits `1` when any later report regresses a shared
+task by at least the threshold versus the baseline — in the sample above
+Model B leads overall but still fails the gate on `math-01`. The gate result
+is printed to stderr so JSON on stdout stays parseable. Invalid reports,
+mismatched `--label` counts and comparisons with no shared task IDs exit
+`2` with a clear error. Only `summary.average_score` and
+`summary.task_metrics` are required in each report; other metrics are shown
+when present.
 
 The project can also be installed in editable mode, which exposes the
 `agent-eval` command:

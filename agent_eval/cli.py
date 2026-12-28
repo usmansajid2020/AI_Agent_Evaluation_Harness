@@ -12,6 +12,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agent_eval.comparison import (
+    ComparisonError,
+    compare_reports,
+    load_report,
+    render_markdown as render_comparison_markdown,
+    render_text as render_comparison_text,
+)
 from agent_eval.dataset import DatasetError, load_dataset, strict_json_loads
 from agent_eval.models import EvaluationResult
 from agent_eval.recommendations import build_recommendations
@@ -74,6 +81,53 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     run_parser.add_argument("--quiet", action="store_true", help="suppress progress output")
+
+    compare_parser = subparsers.add_parser(
+        "compare",
+        help="compare two or more evaluation reports side by side",
+        description=(
+            "Compare evaluation JSON reports (models, agent versions, prompts or "
+            "datasets). The first report is the baseline; comparable scores and "
+            "ranking use only task IDs shared by every report."
+        ),
+    )
+    compare_parser.add_argument(
+        "reports", nargs="+", help="evaluation JSON reports; the first is the baseline"
+    )
+    compare_parser.add_argument(
+        "--label",
+        action="append",
+        dest="labels",
+        metavar="NAME",
+        help="display name for a report; repeat once per report, in order",
+    )
+    compare_parser.add_argument(
+        "--threshold",
+        type=float,
+        default=5.0,
+        help="per-task score movement (points) counted as improved/regressed",
+    )
+    compare_parser.add_argument(
+        "--format",
+        choices=("text", "markdown", "json"),
+        default="text",
+        help="output format (default: text)",
+    )
+    compare_parser.add_argument("--output", help="write the comparison to this file")
+    compare_parser.add_argument(
+        "--task-limit",
+        type=int,
+        default=25,
+        help="shared tasks to list, biggest spread first (0 = all)",
+    )
+    compare_parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help=(
+            "exit 1 when any later report regresses a shared task by at least "
+            "--threshold points versus the baseline"
+        ),
+    )
     return parser
 
 
@@ -278,10 +332,90 @@ def _run(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _compare(args: argparse.Namespace) -> int:
+    if len(args.reports) < 2:
+        print("error: compare needs at least two reports", file=sys.stderr)
+        return 2
+    if args.labels is not None and len(args.labels) != len(args.reports):
+        print(
+            f"error: --label was given {len(args.labels)} time(s) for "
+            f"{len(args.reports)} report(s); pass one --label per report, in order",
+            file=sys.stderr,
+        )
+        return 2
+    if not math.isfinite(args.threshold) or args.threshold < 0:
+        print("error: --threshold must be finite and non-negative", file=sys.stderr)
+        return 2
+    if args.task_limit < 0:
+        print("error: --task-limit must be non-negative (0 shows every shared task)", file=sys.stderr)
+        return 2
+    try:
+        if args.labels is not None:
+            reports = [
+                load_report(path, label=label)
+                for path, label in zip(args.reports, args.labels)
+            ]
+        else:
+            reports = [load_report(path) for path in args.reports]
+            # Same filename in different folders is common (evaluation.json);
+            # keep default labels distinct instead of failing the comparison.
+            seen: dict[str, int] = {}
+            for report in reports:
+                seen[report.label] = seen.get(report.label, 0) + 1
+                if seen[report.label] > 1:
+                    report.label = f"{report.label} ({seen[report.label]})"
+        comparison = compare_reports(reports, threshold=args.threshold)
+    except ComparisonError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.format == "json":
+        rendered = json.dumps(comparison, indent=2, ensure_ascii=False) + "\n"
+    elif args.format == "markdown":
+        rendered = render_comparison_markdown(comparison, task_limit=args.task_limit)
+    else:
+        rendered = render_comparison_text(comparison, task_limit=args.task_limit)
+    if args.output:
+        try:
+            destination = Path(args.output)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(rendered, encoding="utf-8")
+        except OSError as exc:
+            print(f"error: cannot write comparison to {args.output}: {exc}", file=sys.stderr)
+            return 2
+        print(comparison["verdict"]["summary"])
+        print(f"Comparison written to {destination}")
+    else:
+        print(rendered, end="")
+
+    if args.fail_on_regression:
+        regressed = [
+            f"{entry['label']}: {task_id} {delta:+.1f}"
+            for entry in comparison["versus_baseline"]
+            for task_id, delta in entry["regressions"].items()
+        ]
+        if regressed:
+            # stderr keeps --format json stdout parseable in CI.
+            print(
+                "Regression gate: failed (" + "; ".join(regressed) + ")",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            "Regression gate: passed "
+            f"(no shared task dropped by {args.threshold:g} points or more "
+            f"versus {comparison['baseline_label']})",
+            file=sys.stderr,
+        )
+    return 0
+
+
 def main() -> int:
     args = _parser().parse_args()
     if args.command == "run":
         return _run(args)
+    if args.command == "compare":
+        return _compare(args)
     return 2
 
 
